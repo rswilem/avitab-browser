@@ -253,6 +253,7 @@ void Dataref::destroyAllBindings() {
     // forever and both maps grow on every aircraft switch.
     refs.clear();
     cachedValues.clear();
+    lastForwardedClick = {};
 }
 
 void Dataref::unbind(const char *ref) {
@@ -398,6 +399,86 @@ bool Dataref::getMouse(float *normalizedX, float *normalizedY, float windowX, fl
     }
 
     return inBounds;
+}
+
+static bool normalizeToTablet(float panelX, float panelY, float *normalizedX, float *normalizedY) {
+    const auto &tabletDimensions = AppState::getInstance()->tabletDimensions;
+    *normalizedX = (panelX - tabletDimensions.x) / tabletDimensions.width;
+    *normalizedY = (panelY - tabletDimensions.y) / tabletDimensions.height;
+    return *normalizedX >= 0.0f && *normalizedX <= 1.0f && *normalizedY >= 0.0f && *normalizedY <= 1.0f;
+}
+
+std::array<float, 6> Dataref::currentView() {
+    return {
+        get<float>("sim/graphics/view/pilots_head_psi"),
+        get<float>("sim/graphics/view/pilots_head_the"),
+        get<float>("sim/graphics/view/pilots_head_x"),
+        get<float>("sim/graphics/view/pilots_head_y"),
+        get<float>("sim/graphics/view/pilots_head_z"),
+        get<float>("sim/graphics/view/field_of_view_deg")};
+}
+
+bool Dataref::viewMovedSinceForwardedClick() {
+    if (get<int>("sim/graphics/view/view_type") != 1026) {
+        return true;
+    }
+
+    constexpr std::array<float, 6> deadband = {
+        VIEW_ROTATION_DEADBAND_DEG, VIEW_ROTATION_DEADBAND_DEG,
+        VIEW_TRANSLATION_DEADBAND_M, VIEW_TRANSLATION_DEADBAND_M, VIEW_TRANSLATION_DEADBAND_M,
+        VIEW_FOV_DEADBAND_DEG};
+    const auto view = currentView();
+    for (size_t i = 0; i < view.size(); ++i) {
+        float delta = view[i] - lastForwardedClick.view[i];
+        if (i < 2) {
+            delta = fmodf(delta + 540.0f, 360.0f) - 180.0f;
+        }
+        if (fabsf(delta) > deadband[i]) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The click_3d datarefs stay at -1 over avionics devices, so take the position the
+// aircraft wrote for AviTab. Only valid while handling AviTab/click_left.
+bool Dataref::getForwardedMouse(float *normalizedX, float *normalizedY) {
+    float panelX = get<float>("avitab/panel_x_click");
+    float panelY = get<float>("avitab/panel_y_click");
+    if (std::isnan(panelX) || std::isnan(panelY)) {
+        return false;
+    }
+
+    int windowX, windowY;
+    XPLMGetMouseLocationGlobal(&windowX, &windowY);
+
+    ForwardedClick &last = lastForwardedClick;
+    bool sameView = last.valid && !viewMovedSinceForwardedClick();
+    float panelDistance = hypotf(panelX - last.panelX, panelY - last.panelY);
+    if (!sameView || panelDistance > 100.0f) {
+        // Two clicks far apart in the same view tell how large the tablet is on screen.
+        float scale = 1.0f;
+        if (sameView) {
+            scale = hypotf(windowX - last.windowX, windowY - last.windowY) / panelDistance;
+            scale = fmaxf(0.1f, fminf(10.0f, scale));
+        }
+        last = {true, panelX, panelY, windowX, windowY, scale, currentView()};
+    }
+
+    return normalizeToTablet(panelX, panelY, normalizedX, normalizedY);
+}
+
+// Scroll events are not forwarded, so estimate their position from the last click.
+bool Dataref::estimateForwardedMouse(float *normalizedX, float *normalizedY, int windowX, int windowY) {
+    const ForwardedClick &last = lastForwardedClick;
+    if (!last.valid || viewMovedSinceForwardedClick()) {
+        return false;
+    }
+
+    float panelX = last.panelX + (windowX - last.windowX) / last.windowPixelsPerPanelPixel;
+    float panelY = last.panelY + (windowY - last.windowY) / last.windowPixelsPerPanelPixel;
+    return normalizeToTablet(panelX, panelY, normalizedX, normalizedY);
 }
 
 XPLMDataRef Dataref::findRef(const char *ref) {

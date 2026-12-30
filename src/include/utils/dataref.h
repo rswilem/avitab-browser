@@ -1,6 +1,7 @@
 #ifndef DATAREF_H
 #define DATAREF_H
 
+#include <array>
 #include <unordered_map>
 #include <variant>
 #include <string>
@@ -24,6 +25,17 @@ struct BoundCommand {
     CommandExecutedCallback callback;
 };
 
+// Last click the aircraft forwarded, with where the mouse and the pilot's head were.
+struct ForwardedClick {
+    bool valid = false;
+    float panelX = 0.0f;
+    float panelY = 0.0f;
+    int windowX = 0;
+    int windowY = 0;
+    float windowPixelsPerPanelPixel = 1.0f;
+    std::array<float, 6> view = {};
+};
+
 class Dataref {
 private:
     Dataref();
@@ -45,6 +57,9 @@ private:
     float lastHeadY;
     float lastHeadZ;
     float lastFov;
+    ForwardedClick lastForwardedClick;
+    std::array<float, 6> currentView();
+    bool viewMovedSinceForwardedClick();
     bool cameraMoved(float headPsi, float headThe, float headX, float headY, float headZ, float fov, int viewType);
     
 public:
@@ -61,6 +76,8 @@ public:
 
     void update();
     bool getMouse(float *normalizedX, float *normalizedY, float windowX = 0, float windowY = 0);
+    bool getForwardedMouse(float *normalizedX, float *normalizedY);
+    bool estimateForwardedMouse(float *normalizedX, float *normalizedY, int windowX, int windowY);
     bool exists(const char *ref);
     template <typename T> T getCached(const char *ref);
     template <typename T> T get(const char *ref);

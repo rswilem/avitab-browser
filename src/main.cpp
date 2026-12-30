@@ -41,6 +41,7 @@ PLUGIN_API void XPluginReceiveMessage(XPLMPluginID from, long msg, void* params)
 int draw(XPLMDrawingPhase inPhase, int inIsBefore, void * inRefcon);
 float update(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlightLoop, int inCounter, void *inRefcon);
 float pumpBrowser(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlightLoop, int inCounter, void *inRefcon);
+void maintainDrawOrder();
 int mouseClicked(XPLMWindowID inWindowID, int x, int y, XPLMMouseStatus status, void* inRefcon);
 void showAboutWindow();
 void registerMenu();
@@ -362,6 +363,8 @@ void keyPressed(XPLMWindowID inWindowID, char key, XPLMKeyFlags flags, char virt
     }
 }
 
+int handleClick(XPLMMouseStatus status, float mouseX, float mouseY);
+
 int mouseClicked(XPLMWindowID inWindowID, int x, int y, XPLMMouseStatus status, void* inRefcon) {
     if (!AppState::getInstance()->hasPower) {
         return 0;
@@ -369,12 +372,21 @@ int mouseClicked(XPLMWindowID inWindowID, int x, int y, XPLMMouseStatus status, 
     
     float mouseX, mouseY;
     if (!Dataref::getInstance()->getMouse(&mouseX, &mouseY, x, y)) {
+        if (AppState::getInstance()->aircraftManaged && Dataref::getInstance()->estimateForwardedMouse(&mouseX, &mouseY, x, y)) {
+            // On the tablet: keep the focus, the aircraft forwards this click in a moment.
+            return 0;
+        }
+
         if (AppState::getInstance()->browserVisible && AppState::getInstance()->browser->wantsKeyboardFocus()) {
             AppState::getInstance()->browser->setFocus(false);
         }
         return 0;
     }
     
+    return handleClick(status, mouseX, mouseY);
+}
+
+int handleClick(XPLMMouseStatus status, float mouseX, float mouseY) {
     if (status == xplm_MouseDown) {
         bool didConsume = AppState::getInstance()->updateButtons(mouseX, mouseY, kButtonClick);
         if (didConsume) {
@@ -401,7 +413,9 @@ int mouseWheel(XPLMWindowID inWindowID, int x, int y, int wheel, int clicks, voi
     
     float mouseX, mouseY;
     if (!Dataref::getInstance()->getMouse(&mouseX, &mouseY, x, y)) {
-        return 0;
+        if (!AppState::getInstance()->aircraftManaged || !Dataref::getInstance()->estimateForwardedMouse(&mouseX, &mouseY, x, y)) {
+            return 0;
+        }
     }
     
     bool horizontal = wheel == 1;
@@ -496,6 +510,8 @@ float update(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlightLoo
 // While the browser is hidden or the plugin is inactive nothing is pumped and
 // the callback just idles at the fast polling interval.
 float pumpBrowser(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlightLoop, int inCounter, void *inRefcon) {
+    maintainDrawOrder();
+
     if (!AppState::getInstance()->pluginInitialized || !AppState::getInstance()->browserVisible) {
         return REFRESH_INTERVAL_SECONDS_FAST;
     }
@@ -510,6 +526,22 @@ float pumpBrowser(float inElapsedSinceLastCall, float inElapsedTimeSinceLastFlig
     }
 
     return -1.0f;
+}
+
+// The newest draw callback runs first. ToLiss copies AviTab's panel area in its own
+// callback and restarts AviTab after loading; registering in between puts us before the copy.
+void maintainDrawOrder() {
+    static bool wasAvitabEnabled = true;
+
+    XPLMPluginID avitab = XPLMFindPluginBySignature("org.solhost.folko.avitab");
+    bool isAvitabEnabled = avitab != XPLM_NO_PLUGIN_ID && XPLMIsPluginEnabled(avitab);
+    if (wasAvitabEnabled && !isAvitabEnabled && AppState::getInstance()->aircraftManaged) {
+        XPLMUnregisterDrawCallback(draw, xplm_Phase_Gauges, 0, nullptr);
+        XPLMRegisterDrawCallback(draw, xplm_Phase_Gauges, 0, nullptr);
+        Logger::getInstance()->info("AviTab was restarted, now drawing before the aircraft copies the tablet image.\n");
+    }
+
+    wasAvitabEnabled = isAvitabEnabled;
 }
 
 int draw(XPLMDrawingPhase inPhase, int inIsBefore, void * inRefcon) {
@@ -581,8 +613,27 @@ void captureVrChanges() {
     });
 }
 
+void forwardedClick(XPLMMouseStatus status) {
+    float mouseX, mouseY;
+    if (AppState::getInstance()->aircraftManaged) {
+        if (Dataref::getInstance()->get<float>("sim/graphics/view/click_3d_x_pixels") < 0) {
+            if (AppState::getInstance()->hasPower && Dataref::getInstance()->getForwardedMouse(&mouseX, &mouseY)) {
+                handleClick(status, mouseX, mouseY);
+            }
+            return;
+        }
+
+        // X-Plane knows the position, so our own window already handled this click.
+        if (!AppState::getInstance()->shouldCaptureClickEvents) {
+            return;
+        }
+    }
+
+    mouseClicked(0, -1, -1, status, nullptr);
+}
+
 void captureClickEvents(bool enable) {
-    if (!AppState::getInstance()->shouldCaptureClickEvents) {
+    if (!AppState::getInstance()->shouldCaptureClickEvents && !AppState::getInstance()->aircraftManaged) {
         return;
     }
     
@@ -590,13 +641,13 @@ void captureClickEvents(bool enable) {
         Logger::getInstance()->info("Start capturing AviTab click events.\n");
         Dataref::getInstance()->bindExistingCommand("AviTab/click_left", [](XPLMCommandPhase inPhase) {
             if (inPhase == xplm_CommandBegin) {
-                mouseClicked(0, -1, -1, xplm_MouseDown, nullptr);
+                forwardedClick(xplm_MouseDown);
             }
             else if (inPhase == xplm_CommandContinue) {
-                mouseClicked(0, -1, -1, xplm_MouseDrag, nullptr);
+                forwardedClick(xplm_MouseDrag);
             }
             else if (inPhase == xplm_CommandEnd) {
-                mouseClicked(0, -1, -1, xplm_MouseUp, nullptr);
+                forwardedClick(xplm_MouseUp);
             }
             
             return 1;

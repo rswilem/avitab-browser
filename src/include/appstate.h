@@ -88,6 +88,8 @@ public:
     AircraftVariant aircraftVariant = VariantUnknown;
     bool pluginInitialized = false;
     bool shouldCaptureClickEvents = false;
+    // AviTab.json "aircraft_managed" (AviTab 1.1.0+): the aircraft passes tablet clicks to AviTab.
+    bool aircraftManaged = false;
     bool hasPower = false;
     bool browserVisible = false;
     Statusbar *statusbar;

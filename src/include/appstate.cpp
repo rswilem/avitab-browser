@@ -182,6 +182,7 @@ void AppState::deinitialize() {
 
     pluginInitialized = false;
     shouldCaptureClickEvents = false;
+    aircraftManaged = false;
     // The singleton persists for the process lifetime and is reused on the next
     // aircraft load; previously it was orphaned here, leaking the whole tree.
 }
@@ -645,6 +646,9 @@ bool AppState::loadAvitabConfig() {
     if (data["panel"].contains("disable_capture_window") && data["panel"]["disable_capture_window"]) {
         shouldCaptureClickEvents = true;
     }
+
+    const auto managed = data["panel"].find("aircraft_managed");
+    aircraftManaged = managed != data["panel"].end() && managed->is_boolean() && managed->get<bool>() && Dataref::getInstance()->exists("avitab/panel_x_click");
 
     tabletDimensions = {
         data["panel"]["left"],
